@@ -1,0 +1,6 @@
+name: custom/whitelists
+description: "Custom whitelist - only localhost, blocks Docker/LAN IPs"
+whitelist:
+  reason: "Localhost only"
+  cidr:
+    - "127.0.0.1/32"

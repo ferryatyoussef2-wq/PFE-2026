@@ -1,0 +1,99 @@
+version: "3.8"
+
+services:
+  crowdsec:
+    image: crowdsecurity/crowdsec:v1.7.8
+    container_name: crowdsec
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - GID=1000
+      - COLLECTIONS=crowdsecurity/traefik crowdsecurity/http-cve crowdsecurity/base-http-scenarios
+      - CUSTOM_HOSTNAME=crowdsec-docker
+    volumes:
+      - ./crowdsec/data:/var/lib/crowdsec/data
+      - ./crowdsec/acquis.yaml:/etc/crowdsec/acquis.yaml:ro
+      - ./crowdsec/whitelists.yaml:/etc/crowdsec/parsers/s02-enrich/whitelists.yaml:ro
+      - ./crowdsec/custom-scenario.yaml:/etc/crowdsec/scenarios/custom-scenario.yaml:ro
+      - ./traefik/logs:/var/log/traefik:ro
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD", "cscli", "bouncers", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  traefik:
+    image: traefik:v3.2
+    container_name: traefik
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "8080:8080"
+    command:
+      - --api.insecure=true
+      - --api.dashboard=true
+      - --ping=true
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=proxy
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.forwardedHeaders.insecure=true
+      - --accesslog=true
+      - --accesslog.filepath=/var/log/traefik/access.log
+      - --accesslog.format=json
+      - --accesslog.fields.headers.defaultmode=drop
+      - --accesslog.fields.headers.names.User-Agent=keep
+      - --accesslog.fields.headers.names.X-Forwarded-For=keep
+      - --accesslog.fields.headers.names.X-Real-Ip=keep
+      - --experimental.plugins.crowdsec.modulename=github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
+      - --experimental.plugins.crowdsec.version=v1.4.6
+      - --log.level=INFO
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/logs:/var/log/traefik
+    networks:
+      - proxy
+    depends_on:
+      crowdsec:
+        condition: service_healthy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.traefik.rule=Host(`traefik.localhost`)
+      - traefik.http.routers.traefik.service=api@internal
+      - traefik.http.routers.traefik.entrypoints=web
+      - traefik.http.routers.traefik.middlewares=crowdsec@docker
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.enabled=true
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdseclapikey=${CROWDSEC_BOUNCER_KEY}
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdseclapischeme=http
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdseclapihost=crowdsec:8080
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.crowdsecMode=live
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.logLevel=INFO
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.defaultDecisionSeconds=60
+      - traefik.http.middlewares.crowdsec.plugin.crowdsec.forwardedHeadersTrustedIPs=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+
+  whoami:
+    image: traefik/whoami
+    container_name: whoami
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy
+      - traefik.http.routers.whoami.rule=Host(`whoami.localhost`)
+      - traefik.http.routers.whoami.entrypoints=web
+      - traefik.http.routers.whoami.service=whoami
+      - traefik.http.services.whoami.loadbalancer.server.port=80
+      - traefik.http.routers.whoami.middlewares=crowdsec@docker
+
+networks:
+  proxy:
+    driver: bridge
